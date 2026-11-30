@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =====================================================================
 # 案件分析系統（Case Analysis System，CAS）一鍵安裝程式
-# 用法：curl -fsSL <安裝檔網址> | sudo bash -s -- <安裝金鑰>
+# 用法：sudo bash -c "$(curl -fsSL <安裝檔網址>)" _ <安裝金鑰>
 # 適用：Ubuntu／Debian（使用 systemd）全新或已有其他網站的伺服器
 # - 伺服器已安裝 Caddy 或 nginx：會加入本系統的網站設定，不會改動其他網站
 # - 所有程式均經加密下載，並以安裝金鑰核對及解密
@@ -11,11 +11,14 @@
 set -euo pipefail
 umask 022
 
-URL_BASE="https://raw.githubusercontent.com/focsob/CAS-latest/main/case-web"
+URL_BASE="${CW_URL_BASE:-https://raw.githubusercontent.com/focsob/CAS-latest/main/case-web}"  # CW_URL_BASE 只供測試
 KEY="${1:-}"
 TTY=/dev/tty
 
-say(){ printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+STEP=0; STEPS=13
+LOG=/var/log/cas-install.log
+say(){ STEP=$((STEP+1)); printf '\n\033[1;34m==> [%d/%d] %s\033[0m\n' "$STEP" "$STEPS" "$*"; }
+skip(){ STEP=$((STEP+1)); printf '\n\033[1;34m==> [%d/%d] %s\033[0m（不適用，略過）\n' "$STEP" "$STEPS" "$*"; }
 note(){ printf '%s\n' "$*"; }
 warn(){ printf '\033[1;33m[注意] %s\033[0m\n' "$*"; }
 die(){ printf '\033[1;31m[錯誤] %s\033[0m\n' "$*"; exit 1; }
@@ -34,29 +37,89 @@ new_pw(){  # $1 名稱；$2 = 不可相同的密碼
     [ "$a" = "$b" ] && break; note "兩次輸入不一致，請重新輸入"
   done; printf '%s' "$a"
 }
-trap 'printf "\n"; warn "安裝未完成。如需協助，請把上面的訊息交予系統管理員。"' ERR
+# 需時較長的工作：於背景執行，畫面顯示轉動符號及已用時間；詳細紀錄寫入 $LOG；失敗時顯示紀錄最後 15 行
+run(){
+  local msg="$1" t0=$SECONDS i=0 sp='|/-\' pid rc
+  shift
+  printf '\n=== %s：%s\n' "$(date '+%F %T')" "$msg" >>"$LOG"
+  ( "$@" ) >>"$LOG" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    printf '\r  %s %s　已用 %02d:%02d ' "${sp:$((i++ % 4)):1}" "$msg" $(( (SECONDS - t0) / 60 )) $(( (SECONDS - t0) % 60 ))
+    sleep 0.5
+  done
+  if wait "$pid"; then rc=0; else rc=$?; fi
+  if [ "$rc" -eq 0 ]; then
+    printf '\r  \033[32m✓\033[0m %s（%d 秒）\033[K\n' "$msg" $((SECONDS - t0))
+  else
+    printf '\r  \033[31m✗\033[0m %s\033[K\n' "$msg"; tail -n 15 "$LOG" | sed 's/^/    /'
+  fi
+  return "$rc"
+}
+trap 'printf "\n"; warn "安裝未完成。詳細紀錄：$LOG。如需協助，請把上面的訊息交予系統管理員。"' ERR
 
 printf '\033[1;31m\n  案件分析系統（CAS）　一鍵安裝程式\033[0m\n  Copyright by 27456\n'
 [ "$(id -u)" -eq 0 ] || die "請以管理員權限執行（在指令前加上 sudo）"
 [ -r "$TTY" ] || die "未能讀取鍵盤輸入，請於終端機直接執行安裝指令"
+# 舊式指令「curl … | sudo bash -s -- 金鑰」：新版 Ubuntu（26.04 起使用 sudo-rs）在這情況下無法讀取鍵盤輸入，
+# 按 Enter 會沒有反應。改為先下載安裝程式，再以 sudo 執行。
+if [ ! -t 0 ] && [[ "$(ps -o comm= -p "$PPID" 2>/dev/null)" == sudo* ]]; then
+  curl -fsSL --max-time 60 "$URL_BASE/install.sh" -o /tmp/cas-install.sh 2>/dev/null && chmod 600 /tmp/cas-install.sh || true
+  printf '\n\033[1;33m此伺服器的 sudo 不支援以「| sudo bash」方式執行互動安裝（按 Enter 會沒有反應）。\033[0m\n'
+  if [ -s /tmp/cas-install.sh ]; then
+    printf '已下載安裝程式，請改為執行以下指令：\n\n  sudo bash /tmp/cas-install.sh %s\n\n' "$KEY"
+  else
+    printf '請改為執行以下指令：\n\n  sudo bash -c "$(curl -fsSL %s/install.sh)" _ %s\n\n' "$URL_BASE" "$KEY"
+  fi
+  exit 1
+fi
+# 部分 SSH 程式（例如手機或網頁終端機）按 Enter 只送出 CR，終端機設定未有把 CR 轉為換行，
+# 會令輸入停住（按 Enter 沒有反應）。先把終端機設定還原為標準設定。
+stty sane <"$TTY" 2>/dev/null || true
+touch "$LOG"; chmod 600 "$LOG"
 command -v apt-get >/dev/null && command -v systemctl >/dev/null || die "本安裝程式只支援使用 apt 及 systemd 的 Ubuntu／Debian"
 [[ "$KEY" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "安裝金鑰不正確：請使用完整的安裝指令（指令最後一段為安裝金鑰）"
 . /etc/os-release
 note "作業系統：${PRETTY_NAME:-未知}"
 
 export DEBIAN_FRONTEND=noninteractive
-APT=(apt-get -o DPkg::Lock::Timeout=300 -y -q)
+APT=(apt-get -o DPkg::Lock::Timeout=900 -y -q)
 need_pkgs(){ local miss=""; for p in "$@"; do dpkg -s "$p" >/dev/null 2>&1 || miss="$miss $p"; done; printf '%s' "$miss"; }
+apt_busy(){  # 全新伺服器開機後，系統自動更新（unattended-upgrades）可能佔用套件管理程式數分鐘
+  if pgrep '^(apt-get|apt|dpkg|unattended-upgr|apt.systemd.dai)$' >/dev/null 2>&1; then  # 用程式名稱（不用 -f：安裝程式本身的指令列會含這些字）
+    note "  系統正在自動更新套件，會等待完成後才繼續（最多 15 分鐘）"
+  fi
+}
 apt_add(){  # 只安裝未有的套件
   local miss; miss=$(need_pkgs "$@")
   [ -z "$miss" ] && return 0
-  note "安裝套件：$miss"
-  apt-get -o DPkg::Lock::Timeout=300 update -q >/dev/null
+  apt_busy
+  run "更新套件清單" apt-get -o DPkg::Lock::Timeout=900 update -q
   # shellcheck disable=SC2086
-  "${APT[@]}" install $miss >/dev/null
+  run "安裝套件：$miss" "${APT[@]}" install $miss
 }
 
-# ---------- 1. 下載及解密程式 ----------
+# ---------- 1. 安裝方式 ----------
+say "安裝方式"
+note "  1. 全新安裝"
+note "  2. 由舊伺服器轉移資料（需要舊伺服器「系統」頁「轉移伺服器」產生的一次性連結）"
+note "  3. 移除已安裝的隊伍"
+while :; do MODE=$(ask "請選擇（1、2 或 3，預設 1）："); MODE=${MODE:-1}; [[ "$MODE" =~ ^[123]$ ]] && break; note "請輸入 1、2 或 3"; done
+if [ "$MODE" = 3 ]; then  # 移除：下載移除程式（不需解密），由它詢問移除哪一隊
+  curl -fsS --max-time 60 -o /tmp/cas-uninstall.sh "$URL_BASE/uninstall.sh" || die "下載移除程式失敗，請檢查伺服器能否連接互聯網"
+  trap - ERR
+  exec bash /tmp/cas-uninstall.sh
+fi
+MIGLINK=""
+if [ "$MODE" = 2 ]; then
+  while :; do
+    MIGLINK=$(ask "請貼上轉移連結：" | tr -d ' \r')
+    [[ "$MIGLINK" =~ ^https?://[^/#?]+/migrate#m1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$ ]] && break
+    note "連結格式不正確，請貼上完整連結（以 https:// 開始，包括 # 後面的部分）"
+  done
+fi
+
+# ---------- 2. 下載及解密程式 ----------
 say "下載程式（經加密，並以安裝金鑰核對）"
 apt_add curl openssl ca-certificates tar
 hexof(){ od -An -v -tx1 | tr -d ' \n'; }
@@ -77,20 +140,6 @@ mkdir "$TMP/rel"
 tail -c +21 "$TMP/r.enc" | head -c -32 | openssl enc -d -aes-256-ctr -K "$ENC" -iv "$IV" | tar xz -C "$TMP/rel" || die "解密程式失敗"
 REL="$TMP/rel"; VERSION=$(cat "$REL/VERSION" 2>/dev/null || echo '?')
 note "程式版本：$VERSION（已核對）"
-
-# ---------- 2. 安裝方式 ----------
-say "安裝方式"
-note "  1. 全新安裝"
-note "  2. 由舊伺服器轉移資料（需要舊伺服器「系統」頁「轉移伺服器」產生的一次性連結）"
-while :; do MODE=$(ask "請選擇（1 或 2，預設 1）："); MODE=${MODE:-1}; [[ "$MODE" =~ ^[12]$ ]] && break; done
-MIGLINK=""
-if [ "$MODE" = 2 ]; then
-  while :; do
-    MIGLINK=$(ask "請貼上轉移連結：" | tr -d ' \r')
-    [[ "$MIGLINK" =~ ^https?://[^/#?]+/migrate#m1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$ ]] && break
-    note "連結格式不正確，請貼上完整連結（以 https:// 開始，包括 # 後面的部分）"
-  done
-fi
 
 # ---------- 3. 網址及加密連線 ----------
 say "網址及加密連線（SSL／TLS）"
@@ -118,6 +167,7 @@ if [ "$TLS" = own ]; then
 fi
 
 # ---------- 4. 網頁伺服器及埠 ----------
+say "網頁伺服器及埠"
 port_owner(){ ss -ltnpH "sport = :$1" 2>/dev/null | grep -o 'users:(("[^"]*' | head -1 | cut -d'"' -f2 || true; }
 WEB=""
 if systemctl is-active -q caddy 2>/dev/null && [ -f /etc/caddy/Caddyfile ]; then WEB=caddy
@@ -165,9 +215,12 @@ if [ "$MODE" = 1 ]; then
     note "資料庫名稱：${TEAM// /}"
     ADMPW=$(new_pw "系統密碼（管理員用：系統頁、新增案件、管理裝置）")
     WEBPW=$(new_pw "網頁密碼（同事登入用）" "$ADMPW")
-    while :; do FIRST=$(ask "首名使用者名稱（例如 DPC 12345）：" | tr 'a-z' 'A-Z' | sed -E 's/^ +| +$//g; s/ +/ /g'); [ ${#FIRST} -ge 2 ] && break; done
+    FIRST=OC  # 首名使用者固定為 OC
+    note "首名使用者：$FIRST"
     if yesno "是否每一名使用者都設有獨立密碼？（y／n，預設 n）：" n; then UPW=1; fi
   fi
+else
+  skip "隊伍資料（轉移時沿用舊伺服器的設定）"
 fi
 
 # ---------- 6. 套件 ----------
@@ -198,6 +251,8 @@ PY
   NAME="cw-$(slug "$TEAM")"; APPDIR="/opt/$NAME"
   [ ! -f "$APPDIR/data/config.json" ] || { rm -rf "$STAGE"; die "此伺服器已安裝隊伍「$TEAM」，為免覆蓋資料，已停止"; }
   note "隊伍：$TEAM"
+else
+  skip "轉移資料"
 fi
 ENVF="/etc/caseweb/$NAME.env"
 
@@ -230,13 +285,15 @@ EOF
 chmod 600 "$ENVF"
 rsync -a --delete "$REL/app/" "$APPDIR/app/"; cp "$REL/VERSION" "$APPDIR/app/VERSION"
 chown -R "root:$NAME" "$APPDIR/app"; chmod -R u=rwX,g=rX,o= "$APPDIR/app"
-[ -x "$APPDIR/venv/bin/python" ] || python3 -m venv "$APPDIR/venv"
-"$APPDIR/venv/bin/pip" install -q --upgrade pip
-note "安裝 Python 套件（需時數分鐘）"
-"$APPDIR/venv/bin/pip" install -q -r "$REL/requirements.txt"
+[ -x "$APPDIR/venv/bin/python" ] || run "建立 Python 環境" python3 -m venv "$APPDIR/venv"
+run "更新 pip" "$APPDIR/venv/bin/pip" install --upgrade pip
+run "安裝 Python 套件（需時數分鐘）" "$APPDIR/venv/bin/pip" install -r "$REL/requirements.txt"
 if [ -f "$REL/requirements-optional.txt" ]; then
-  grep -Ev '^\s*(#|$)' "$REL/requirements-optional.txt" | while read -r pkg; do
-    "$APPDIR/venv/bin/pip" install -q "$pkg" >/dev/null 2>&1 || warn "選用套件 $pkg 未能安裝（相關功能不可用，其他功能不受影響）"
+  mapfile -t OPT < <(grep -Ev '^\s*(#|$)' "$REL/requirements-optional.txt")
+  n=0
+  for pkg in "${OPT[@]}"; do
+    n=$((n + 1))
+    run "安裝選用套件 $n／${#OPT[@]}：$pkg" "$APPDIR/venv/bin/pip" install "$pkg" || warn "選用套件 $pkg 未能安裝（相關功能不可用，其他功能不受影響）"
   done
 fi
 
@@ -255,6 +312,7 @@ else
 fi
 chown -R "$NAME:$NAME" "$APPDIR/data"; chmod 750 "$APPDIR/data"; chown "root:$NAME" "$APPDIR"; chmod 750 "$APPDIR"
 
+say "系統服務"
 # 網頁埠由系統（systemd）代守：程式重新啟動或者更新期間，新連線排隊等候，網頁唔會出現 502
 cat > "/etc/systemd/system/$NAME.socket" <<EOF
 [Unit]
@@ -318,15 +376,19 @@ WantedBy=timers.target
 EOF
 sed "s#@ENV@#$ENVF#" "$REL/deploy/update.sh" > "/usr/local/sbin/$NAME-update"; chmod 755 "/usr/local/sbin/$NAME-update"
 install -m 755 "$REL/deploy/web_site.sh" "$APPDIR/web_site.sh"
-APPDIR="$APPDIR" SERVICE="$NAME" RUNAS="$NAME" bash "$REL/deploy/system_deps.sh" || warn "部分系統套件未能安裝（PDF 或文字辨識功能可能受影響）"
+install -m 755 "$REL/deploy/uninstall.sh" /usr/local/sbin/cas-uninstall
+apt_busy
+run "安裝系統套件（PDF、中文字型、文字辨識）" env APPDIR="$APPDIR" SERVICE="$NAME" RUNAS="$NAME" bash "$REL/deploy/system_deps.sh" || warn "部分系統套件未能安裝（PDF 或文字辨識功能可能受影響）"
 echo "$LATEST" > "$APPDIR/release.sha"
 systemctl daemon-reload
 systemctl stop "$NAME" 2>/dev/null || true   # 重新安裝：舊程式可能自己開住個埠，要先停，系統先可以接手
 systemctl enable -q --now "$NAME.socket"
 systemctl enable -q "$NAME" "$NAME-update.timer"
 systemctl restart "$NAME"; systemctl start "$NAME-update.timer"
+note "  已啟動系統服務 $NAME 及自動更新"
 
 # ---------- 10. 憑證 ----------
+if [ "$TLS" = none ]; then skip "SSL／TLS 憑證"; else say "SSL／TLS 憑證"; fi
 mkdir -p "$CERT_DIR"; chmod 750 "$CERT_DIR"
 CERT_GROUP=root; [ "$WEB" = caddy ] && CERT_GROUP=caddy
 chgrp "$CERT_GROUP" "$CERT_DIR"
@@ -335,7 +397,7 @@ if [ "$TLS" = own ]; then
   install -o root -g "$CERT_GROUP" -m 640 "$KEY_SRC" "$CERT_DIR/privkey.pem"
   note "已複製憑證。日後更換憑證：把新檔案放到 $CERT_DIR（fullchain.pem、privkey.pem），再重新載入網頁伺服器"
 elif [ "$TLS" = cloudflare ]; then
-  say "Cloudflare 設定"
+  note "Cloudflare 設定"
   CF_INI="/etc/caseweb/cloudflare-$NAME.ini"
   if [ ! -s "$CF_INI" ]; then
     note "需要 Cloudflare API Token：Cloudflare 主控台 → My Profile → API Tokens → Create Token"
@@ -375,9 +437,8 @@ systemctl reload $WEB 2>/dev/null || true
 EOF
   chmod 755 "$HOOK"
   if [ ! -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then
-    note "申請 Let's Encrypt 憑證（Cloudflare DNS 驗證）"
-    certbot certonly -n --agree-tos --register-unsafely-without-email --dns-cloudflare --dns-cloudflare-credentials "$CF_INI" \
-      --dns-cloudflare-propagation-seconds 30 -d "$DOMAIN" >/dev/null || die "申請憑證失敗"
+    run "申請 Let's Encrypt 憑證（Cloudflare DNS 驗證，約 1 分鐘）" certbot certonly -n --agree-tos --register-unsafely-without-email --dns-cloudflare \
+      --dns-cloudflare-credentials "$CF_INI" --dns-cloudflare-propagation-seconds 30 -d "$DOMAIN" || die "申請憑證失敗"
   fi
   RENEWED_DOMAINS="$DOMAIN" sh "$HOOK"
   systemctl enable -q --now certbot.timer 2>/dev/null || true
@@ -391,6 +452,7 @@ if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
 fi
 
 # ---------- 12. 每日備份（本機） ----------
+say "每日備份"
 cat > "/etc/cron.daily/$NAME-backup" <<EOF
 #!/bin/sh
 B=/var/backups/$NAME; mkdir -p \$B && chmod 700 \$B
@@ -401,10 +463,11 @@ done
 find \$B -type f -mtime +14 -delete
 EOF
 chmod 755 "/etc/cron.daily/$NAME-backup"
+note "  每日備份資料庫至 /var/backups/$NAME（保留 14 日）"
 
 # ---------- 13. 檢查 ----------
 say "檢查"
-ok=0; for _ in $(seq 1 30); do curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && { ok=1; break; }; sleep 1; done
+ok=0; for i in $(seq 1 60); do curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && { ok=1; break; }; printf '\r  等待系統啟動…%d 秒 ' "$i"; sleep 1; done; printf '\r\033[K'
 [ "$ok" = 1 ] && note "系統：運作正常" || warn "系統未能啟動，請執行：journalctl -u $NAME -n 50"
 note "自動更新：每 5 分鐘檢查一次"
 SCHEME=https; [ "$TLS" = none ] && SCHEME=http
@@ -419,5 +482,6 @@ elif [ -n "$TEAM" ] && [ -n "$FIRST" ]; then
   note "首名使用者：$FIRST（以網頁密碼登記裝置）"
 fi
 note "隊伍：$TEAM　｜　系統服務：$NAME　｜　資料：$APPDIR/data"
+note "移除隊伍：sudo cas-uninstall　｜　安裝紀錄：$LOG"
 printf '\nCopyright by 27456\n'
 exit 0
