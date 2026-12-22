@@ -5,7 +5,7 @@
 # 適用：Ubuntu 26.04（亦相容使用 apt 及 systemd 之 Ubuntu／Debian 伺服器）
 # - 伺服器已安裝 Caddy 或 nginx：僅加入本系統網站設定，不改動其他網站
 # - 所有程式均經加密下載，並以安裝金鑰核對及解密
-# - 安裝時自動建立系統總管理員 admin；其後由 admin 於後台新增隊伍（自動建立隊伍管理員 OC）
+# - 安裝時自動建立系統總管理員 admin；其後由 admin 於後台新增隊伍（自動建立案件主管 OC）
 # - 重新執行亦安全：現有資料庫、密碼及相片均會保留
 # =====================================================================
 set -euo pipefail
@@ -261,7 +261,7 @@ if [ "$MODE" = 1 ]; then
   else
     FRESH_INSTALL=1
     note "系統預設建立系統總管理員帳號：admin（擁有全系統所有權限）"
-    note "安裝完成後，可由 admin 於後台新增各支隊伍；每支隊伍將自動建立首位隊伍管理員（OC），再由 OC 新增一般隊伍使用者。"
+    note "安裝完成後，可由 admin 於後台新增各支隊伍；每支隊伍將自動建立首位案件主管（OC），再由 OC 新增一般隊伍使用者。"
     ADMPW=$(new_pw "系統總管理員（admin）密碼")
     WEBPW=$(new_pw "網頁登入密碼" "$ADMPW")
     if yesno "是否為每位使用者設定獨立密碼？（y／n，預設 n）：" n; then UPW=1; fi
@@ -524,7 +524,7 @@ if [ "$MODE" = 2 ]; then
   note "如網址與舊伺服器不同，所有裝置須重新登記 Passkey（以網頁登入密碼登記）。"
 elif [ "$FRESH_INSTALL" = 1 ]; then
   note "首次開啟網頁時，請輸入系統總管理員（admin）密碼，設定網頁標題、第一個案件名稱及是否啟用 Passkey。"
-  note "系統總管理員帳號：admin（可於後台新增各支隊伍，每支隊伍將自動建立首位隊伍管理員 OC）。"
+  note "系統總管理員帳號：admin（可於後台新增各支隊伍，每支隊伍將自動建立首位案件主管 OC）。"
 fi
 if [ -n "$TEAM" ]; then
   note "隊伍：$TEAM　｜　系統服務：$NAME　｜　資料：$APPDIR/data"
