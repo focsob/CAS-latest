@@ -7,7 +7,6 @@
 # - 所有程式均經加密下載，並以安裝金鑰核對及解密
 # - 安裝時自動建立系統總管理員 admin；其後由 admin 於後台新增隊伍（自動建立隊伍管理員 OC）
 # - 重新執行亦安全：現有資料庫、密碼及相片均會保留
-# Copyright by 27456
 # =====================================================================
 set -euo pipefail
 umask 022
@@ -80,7 +79,7 @@ cleanup(){
 trap cleanup EXIT
 trap 'printf "\n"; warn "安裝未完成。詳細紀錄：$LOG。如需協助，請把上面的訊息交予系統管理員。"' ERR
 
-printf '\033[1;31m\n  案件分析系統（CAS）　一鍵安裝程式\033[0m\n  Copyright by 27456\n'
+printf '\033[1;31m\n  案件分析系統（CAS）　一鍵安裝程式\033[0m\n'
 [ "$(id -u)" -eq 0 ] || die "請以管理員權限執行（在指令前加上 sudo）"
 [ -r "$TTY" ] || die "未能讀取鍵盤輸入，請於終端機直接執行安裝指令"
 # 舊式指令「curl ... | sudo bash -s -- 金鑰」：Ubuntu 26.04 改用 sudo-rs，該寫法下無法讀取鍵盤輸入（按 Enter 沒有反應）。
@@ -533,5 +532,4 @@ else
   note "系統服務：$NAME　｜　資料：$APPDIR/data"
 fi
 note "移除隊伍或系統：sudo cas-uninstall　｜　安裝紀錄：$LOG"
-printf '\nCopyright by 27456\n'
 exit 0

@@ -5,7 +5,6 @@
 # - 列出此伺服器已建立的隊伍及已安裝的系統服務，詢問移除哪一支隊伍或完整移除整個系統服務
 # - 須輸入隊伍或服務名稱確認，並可選擇保留一份資料備份（僅限 root 讀取）
 # - 其他隊伍及共存的 Caddy／nginx 網站均不受影響
-# Copyright by 27456
 # =====================================================================
 set -uo pipefail
 TTY=/dev/tty
@@ -14,7 +13,7 @@ warn(){ printf '\033[1;33m[注意] %s\033[0m\n' "$*"; }
 die(){ printf '\033[1;31m[錯誤] %s\033[0m\n' "$*"; exit 1; }
 ask(){ local v; printf '%s' "$1" > "$TTY"; IFS= read -r v < "$TTY" || true; printf '%s' "$v"; }
 
-printf '\033[1;31m\n  案件分析系統（CAS）　移除隊伍或系統\033[0m\n  Copyright by 27456\n\n'
+printf '\033[1;31m\n  案件分析系統（CAS）　移除隊伍或系統\033[0m\n\n'
 [ "$(id -u)" -eq 0 ] || die "請以管理員權限執行（在指令前加上 sudo）"
 [ -r "$TTY" ] || die "未能讀取鍵盤輸入，請於終端機直接執行"
 stty sane <"$TTY" 2>/dev/null || true
